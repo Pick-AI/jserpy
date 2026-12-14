@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Any, Literal, Union
 
 from jserpy import deserialize_json, serialize_json, serialize_json_as_dict
 
@@ -19,6 +19,15 @@ class Holder:
 @dataclass(frozen=True, slots=True)
 class Later:
     n: int
+
+
+JsonTree = Union[None, bool, int, float, str, list["JsonTree"], dict[str, "JsonTree"]]
+
+
+@dataclass(frozen=True, slots=True)
+class Tagged:
+    tags: dict[str, JsonTree] = field(default_factory=dict)
+    tree: JsonTree = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,3 +136,13 @@ def test_forward_reference_string_annotations():
     decoded = deserialize_json(serialize_json_as_dict(holder), Holder)
     assert decoded == holder
     assert type(decoded.laters) is tuple
+
+
+def test_recursive_alias_in_string_annotations():
+    data = {"tags": {"a": [1, {"b": []}]}, "tree": [[], {"c": None}]}
+
+    decoded = deserialize_json(data, Tagged)
+
+    assert decoded == Tagged(tags={"a": [1, {"b": []}]}, tree=[[], {"c": None}])
+    assert deserialize_json(serialize_json_as_dict(decoded), Tagged) == decoded
+    assert deserialize_json({}, Tagged) == Tagged()

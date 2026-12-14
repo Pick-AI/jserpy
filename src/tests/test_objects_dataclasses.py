@@ -275,21 +275,33 @@ def test_default_values_are_written_like_any_other_value():
 @pytest.mark.parametrize(
     ("cls", "expected"),
     [
-        pytest.param(IntDefault, IntDefault(None), id="scalar"),
-        pytest.param(OptionalDefault, OptionalDefault(None), id="optional-with-non-none-default"),
+        pytest.param(IntDefault, IntDefault(3), id="scalar"),
+        pytest.param(OptionalDefault, OptionalDefault(10), id="optional-with-non-none-default"),
+        pytest.param(FactoryDefault, FactoryDefault([]), id="default-factory"),
     ],
 )
-def test_absent_field_ignores_its_dataclass_default_limitation(cls, expected):
-    # Documents current behavior, not a promise: a key missing from the JSON becomes None, whatever the field's
-    # default is, so JSON written before a defaulted field was added does not pick up the default.
+def test_absent_field_takes_its_dataclass_default(cls, expected):
+    # JSON written before a defaulted field was added picks up the default (see test_dataclass_defaults.py)
     assert_strictly_equal(deserialize_json({}, cls), expected)
+    assert_strictly_equal(deserialize_json({}, cls), cls())
+
+
+@pytest.mark.parametrize(
+    ("data", "cls", "expected"),
+    [
+        pytest.param({"count": None}, IntDefault, IntDefault(None), id="scalar"),
+        pytest.param({"limit": None}, OptionalDefault, OptionalDefault(None), id="optional-with-non-none-default"),
+    ],
+)
+def test_explicit_null_is_not_replaced_by_the_dataclass_default(data, cls, expected):
+    assert_strictly_equal(deserialize_json(data, cls), expected)
     assert cls() != expected
 
 
-def test_absent_field_with_a_default_factory_raises_limitation():
-    # Documents current behavior, not a promise: the same None lands on an array annotation and is rejected.
+def test_explicit_null_for_a_field_with_a_default_factory_raises():
+    # null is deserialized as the annotation, like any other value: it is no array
     with pytest.raises(TypeError, match="JSON array"):
-        deserialize_json({}, FactoryDefault)
+        deserialize_json({"tags": None}, FactoryDefault)
     assert_strictly_equal(deserialize_json({"tags": []}, FactoryDefault), FactoryDefault([]))
 
 
@@ -570,7 +582,7 @@ def test_dict_field_given_something_other_than_an_object_is_rejected(bad):
 
 
 def test_dict_field_still_takes_null_and_a_missing_value_as_none():
-    # null is what a field absent from the data is passed as
+    # null is what a field without a default that is absent from the data is passed as
     assert deserialize_json({"mapping": None}, DictHolder).mapping is None
     assert deserialize_json({}, DictHolder).mapping is None
 

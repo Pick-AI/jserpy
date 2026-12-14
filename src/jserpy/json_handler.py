@@ -8,7 +8,7 @@ from collections import Counter
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import MISSING, Field, dataclass, fields, is_dataclass
 from decimal import Decimal
 from functools import lru_cache, partial
 from itertools import repeat
@@ -17,8 +17,9 @@ from typing import Any, TypeVar, Generic, cast, Type, get_origin, get_args, Sequ
 # from typing import Union as UnionType
 from enum import Enum
 from pathlib import Path, PurePath
+from uuid import UUID
 
-from typing_inspect import is_optional_type, get_origin
+from typing_inspect import get_origin
 
 from jserpy.json_handler_utils import Dataclass, is_primitive
 from jserpy.json_typing import JSON
@@ -59,12 +60,17 @@ _PENDING = object()
 
 _NATIVE_JSON_TYPES = frozenset((str, int, float, bool, type(None)))
 
+# The class of what a `type X = ...` statement (PEP 695) or a `TypeAliasType(...)` call makes. Told by its name, not by
+# isinstance(): `typing.TypeAliasType` is new in Python 3.12, and typing_extensions has a class of its own.
+_TYPE_ALIAS_TYPE_NAME = "TypeAliasType"
+
 
 def _normalize_annotation(cls: Any) -> Any:
     """Return the annotation that decides how a value is deserialized, with the wrappers around it removed.
 
     `None` stands for NoneType (PEP 484), `NewType` for its supertype, `Annotated[X, ...]` and `Final[X]` for X (a bare
-    `Final` says nothing, so it stands for Any). They nest (`Final[Annotated[UserId, ...]]`). Everything else, such as
+    `Final` says nothing, so it stands for Any), a type alias (`type X = ...`) for its value and a reference that names
+    its module for what it refers to. They nest (`Final[Annotated[UserId, ...]]`). Everything else, such as
     `Optional[UserId]` or `list[UserId]`, is returned as it is: the wrappers inside it are removed when the members of
     the union or the items of the container are entered.
     """
@@ -75,10 +81,26 @@ def _normalize_annotation(cls: Any) -> Any:
         supertype = getattr(cls, "__supertype__", None)
         if supertype is not None:
             cls = supertype
-        elif typing.get_origin(cls) in (typing.Annotated, typing.Final):
+            continue
+
+        origin = typing.get_origin(cls)
+        if origin in (typing.Annotated, typing.Final):
             cls = typing.get_args(cls)[0]
         elif cls is typing.Final:
             return Any
+        elif (
+            # checked here, without a call: this runs for every annotation that is not a class
+            isinstance(cls, typing.ForwardRef)
+            or type(cls).__name__ == _TYPE_ALIAS_TYPE_NAME
+            or type(origin).__name__ == _TYPE_ALIAS_TYPE_NAME
+        ):
+            aliased = _aliased_annotation(cls, origin)
+            if aliased is cls:
+                return cls
+
+            # Not `cls = aliased`: an alias of nothing but itself (`type X = Annotated[X, ...]`) then ends in a
+            # RecursionError, which `deserialize_json` reports, instead of in a loop that never ends
+            return _normalize_annotation(aliased)
         else:
             return cls
     return cls
@@ -257,6 +279,9 @@ class _SerializationContext:
         if isinstance(key, float):
             return json.dumps(key, allow_nan=self.allow_nan)
 
+        if isinstance(key, UUID):
+            return str(key)
+
         raise TypeError(f"Unsupported JSON mapping key type: {_type_name(key)}")
 
     def prepare_set(self, value: set[Any] | frozenset[Any]) -> list[JSON]:
@@ -347,6 +372,9 @@ def _reconstruct_key(key: str, cls: Type[T]) -> T:
 
     if issubclass(cls_origin, tuple):
         return _restore_tuple_key(key, cls)
+
+    if issubclass(cls_origin, UUID):
+        return UUIDJsonSerializingHandler.deserialize(key, cls)
 
     if not issubclass(cls_origin, str):
         raise ValueError(f"Couldn't de-convert JSON mapping key to its original type: {cls}")
@@ -559,7 +587,8 @@ class ListJsonSerializingHandler(JsonSerializingHandler[list]):
     def deserialize_steps(data: JSON, cls: type[list]) -> _DeserializeSteps:
         generic_args = get_args(cls)
         if not generic_args and data is None:
-            # an unparameterized list passes null through (e.g. a missing dataclass field), as before
+            # an unparameterized list passes null through (e.g. a missing dataclass field without a default), as
+            # before
             return data
         _require_json_array(data, cls)
         if not generic_args:
@@ -698,21 +727,23 @@ def _has_forward_reference(annotation: Any) -> bool:
     return False
 
 
-def _resolve_forward_references(annotation: Any, globalns: dict[str, Any], localns: dict[str, Any]) -> Any:
+def _resolve_forward_references(
+    annotation: Any,
+    globalns: dict[str, Any],
+    localns: dict[str, Any],
+    resolving: frozenset[str] = frozenset(),
+) -> Any:
     """Evaluate the string and `ForwardRef` arguments inside `annotation`.
 
     `typing.get_type_hints` leaves the strings in builtin generics such as `list["Node"]` before Python 3.11. A
     reference that cannot be evaluated is left as it is, which fails when the field is deserialized.
+
+    `resolving` holds the references that are being evaluated around `annotation`. Finding one of them again is an
+    alias that refers to itself (`Json = Union[int, list["Json"]]`): it is not evaluated once more, but becomes a
+    reference that names its module, which is evaluated when a value is deserialized as it (`_aliased_annotation`).
     """
     if isinstance(annotation, (str, typing.ForwardRef)):
-        expression = annotation if isinstance(annotation, str) else annotation.__forward_arg__
-        try:
-            evaluated = eval(expression, globalns, localns)
-        except Exception:
-            return annotation
-        if isinstance(evaluated, (str, typing.ForwardRef)):
-            return annotation
-        return _resolve_forward_references(evaluated, globalns, localns)
+        return _resolve_reference(annotation, globalns, localns, resolving)
 
     args = typing.get_args(annotation)
     origin = typing.get_origin(annotation)
@@ -720,9 +751,9 @@ def _resolve_forward_references(annotation: Any, globalns: dict[str, Any], local
         return annotation
     if origin is typing.Annotated:
         # only the first argument is an annotation, the others are metadata
-        resolved = _resolve_forward_references(args[0], globalns, localns)
+        resolved = _resolve_forward_references(args[0], globalns, localns, resolving)
         return annotation if resolved is args[0] else typing.Annotated[(resolved, *args[1:])]
-    resolved_args = tuple(_resolve_forward_references(arg, globalns, localns) for arg in args)
+    resolved_args = tuple(_resolve_forward_references(arg, globalns, localns, resolving) for arg in args)
     if all(resolved is arg for resolved, arg in zip(resolved_args, args)):
         return annotation
     try:
@@ -733,6 +764,109 @@ def _resolve_forward_references(annotation: Any, globalns: dict[str, Any], local
         return annotation.copy_with(resolved_args)
     except Exception:
         return annotation
+
+
+def _resolve_reference(
+    reference: str | typing.ForwardRef,
+    globalns: dict[str, Any],
+    localns: dict[str, Any],
+    resolving: frozenset[str],
+) -> Any:
+    """Evaluate `reference` and the references in what it stands for (see `_resolve_forward_references`)."""
+    if isinstance(reference, str):
+        expression = reference
+    elif reference.__forward_module__ is not None:
+        # it names its own module, not the one of `globalns`: evaluated when a value is deserialized as it
+        return reference
+    else:
+        expression = reference.__forward_arg__
+
+    if expression in resolving:
+        module_name = globalns.get("__name__")
+        if module_name is None:
+            return reference
+
+        return typing.ForwardRef(expression, module=module_name)
+
+    try:
+        evaluated = eval(expression, globalns, localns)
+    except RecursionError:
+        # raised when called near the recursion limit, not because of `reference`: not left unresolved (and cached)
+        raise
+    except Exception:
+        return reference
+    if isinstance(evaluated, (str, typing.ForwardRef)):
+        return reference
+
+    return _resolve_forward_references(evaluated, globalns, localns, resolving | {expression})
+
+
+def _aliased_annotation(annotation: Any, origin: Any) -> Any:
+    """The annotation that `annotation` (with the origin `origin`) is a reference to or an alias of.
+
+    A reference is a `ForwardRef`: one that names its module is evaluated, any other is returned as it is. An alias is
+    made by a `type X = ...` statement, and may have type arguments (`X[int]`). They are evaluated here, when a value
+    is deserialized as them and not when the annotation that holds them is resolved, so that an alias may refer to
+    itself.
+    """
+    if isinstance(annotation, typing.ForwardRef):
+        return _referenced_annotation(annotation)
+    if origin is None:
+        return _type_alias_value(annotation)
+
+    return _parameterized_type_alias_value(origin, typing.get_args(annotation))
+
+
+def _referenced_annotation(reference: typing.ForwardRef) -> Any:
+    """What `reference` stands for in the module it names, or `reference` itself if it names none or cannot be
+    evaluated (which fails when a value is deserialized as it, like any other unresolved reference)."""
+    module_name = reference.__forward_module__
+    if module_name is None:
+        return reference
+
+    try:
+        return _evaluate_module_reference(reference.__forward_arg__, module_name)
+    except RecursionError:
+        # raised when called near the recursion limit, not because of `reference`
+        raise
+    except Exception:
+        return reference
+
+
+@lru_cache(maxsize=None)
+def _evaluate_module_reference(expression: str, module_name: str) -> Any:
+    """Evaluate `expression` in the module `module_name` and resolve the references in the result, once.
+
+    An error is raised and not cached: the module may still be loading.
+    """
+    globalns = sys.modules[module_name].__dict__
+    evaluated = eval(expression, globalns)
+    return _resolve_forward_references(evaluated, globalns, {}, frozenset((expression,)))
+
+
+@lru_cache(maxsize=None)
+def _type_alias_value(alias: Any) -> Any:
+    """What the type alias `alias` stands for, with the references by name in it resolved in its module, once.
+
+    A reference to `alias` itself evaluates to the alias, so nothing is evaluated without end.
+    """
+    value = alias.__value__
+    if not _has_forward_reference(value):
+        return value
+
+    module = sys.modules.get(getattr(alias, "__module__", None))
+    return _resolve_forward_references(value, getattr(module, "__dict__", {}), {})
+
+
+def _parameterized_type_alias_value(alias: Any, type_arguments: tuple[Any, ...]) -> Any:
+    """What the generic type alias `alias` stands for with `type_arguments` as its type parameters (`Tree[int]`)."""
+    value = _type_alias_value(alias)
+    parameters = alias.__type_params__
+    if len(parameters) != len(type_arguments) or not all(map(_is_type_variable, parameters)):
+        # e.g. a variadic parameter: the type parameters stay in the value, where only a scalar passes for them
+        return value
+
+    return _replace_type_variables(value, dict(zip(parameters, type_arguments)))
 
 
 @lru_cache(maxsize=None)
@@ -846,6 +980,10 @@ def _parameterized_field_types(cls: Any) -> dict[str, Any]:
     return _cached_replaced_field_types(dataclass_cls, type_arguments)
 
 
+def _has_default(field: Field) -> bool:
+    return field.default is not MISSING or field.default_factory is not MISSING
+
+
 # Handler for dataclasses with recursive deserialization
 class DataclassJsonSerializingHandler(JsonSerializingHandler[DC]):
 
@@ -880,14 +1018,11 @@ class DataclassJsonSerializingHandler(JsonSerializingHandler[DC]):
             field_type = field_types[field_name]
             try:
                 field_value = data[field_name]
-            except KeyError as e:
-                if not field.init:
-                    # e.g. computed in `__post_init__`: keeps what the constructor made of it
+            except KeyError:
+                if not field.init or _has_default(field):
+                    # Left to the constructor, which applies the declared default (or computes the field in
+                    # `__post_init__`). Only an absent key: an explicit null is deserialized like any other value.
                     continue
-                if not is_optional_type(field_type):
-                    pass
-                    # LOG.warning(f"Couldn't find a required field named {field_name} of dataclass {cls} "
-                    #           f"in the data object with keys: {list(data.keys())}")
                 field_value = None
 
             deserialized_value = yield field_value, field_type
@@ -965,6 +1100,25 @@ class DecimalJsonSerializingHandler(JsonSerializingHandler[Decimal]):
         return _convert(data, cls, cls)
 
 
+class UUIDJsonSerializingHandler(JsonSerializingHandler[UUID]):
+    """UUID <-> its canonical text, e.g. "12345678-1234-5678-1234-567812345678".
+
+    Any text that `uuid.UUID` reads (upper case, without hyphens, in braces, a URN) is restored.
+    """
+
+    @staticmethod
+    def serialize(obj: UUID) -> JSON:
+        return str(obj)
+
+    @staticmethod
+    def deserialize(data: JSON, cls: type[UUID]) -> UUID:
+        if not isinstance(data, str):
+            # `UUID(...)` raises AttributeError for anything else, which `_convert` does not turn into a TypeError
+            raise TypeError(f"Expected a JSON string for {cls}, got {type(data).__name__}")
+
+        return _convert(data, cls, cls)
+
+
 def _is_json_of(value: Any, data: JSON) -> bool:
     """Whether the parsed JSON `data` is what `value` is written as: a tuple is an array, at any depth."""
     if isinstance(value, tuple):
@@ -1028,6 +1182,7 @@ _handlers: dict[type[T], type[JsonSerializingHandler[T]]] = {
     datetime.date: DatetimeJsonSerializingHandler,
     datetime.time: DatetimeJsonSerializingHandler,
     Decimal: DecimalJsonSerializingHandler,
+    UUID: UUIDJsonSerializingHandler,
     Path: PathJsonSerializingHandler,
     MappingProxyType: MappingJsonSerializingHandler,
     Mapping: MappingJsonSerializingHandler,
@@ -1037,7 +1192,7 @@ _handlers: dict[type[T], type[JsonSerializingHandler[T]]] = {
 
 # The types whose handlers serve their subclasses as well (found along the MRO, the most specific base first: a
 # datetime is a date too)
-_SUBCLASS_HANDLED_TYPES = frozenset((datetime.datetime, datetime.date, datetime.time, Decimal, bytes))
+_SUBCLASS_HANDLED_TYPES = frozenset((datetime.datetime, datetime.date, datetime.time, Decimal, UUID, bytes))
 
 
 def is_valid_class(cls: Type[T]) -> bool:
@@ -1342,7 +1497,8 @@ def _enter_deserialization(data: JSON, cls: Any, stack: list[_DeserializeSteps])
     dict_cls = typing.get_origin(cls) or cls
     if isinstance(dict_cls, type) and issubclass(dict_cls, dict) and data is not None:
         # dict[K, V], a bare dict or typing.Dict, Counter, a dict subclass: a JSON object, like Mapping and unlike a
-        # scalar or an array, which unions need to refuse. (null stays: it is what a missing dataclass field is.)
+        # scalar or an array, which unions need to refuse. (null stays: it is what a missing dataclass field
+        # without a default is.)
         if not isinstance(data, dict):
             raise TypeError(f"Expected a JSON object for {cls}, got {type(data).__name__}")
         generic_args = get_args(cls)

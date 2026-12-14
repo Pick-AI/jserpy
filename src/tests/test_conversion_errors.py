@@ -1,4 +1,5 @@
-"""Conversion handlers (Literal, Enum, Decimal, datetime, bytes, NumPy scalars) reject invalid input with a TypeError.
+"""Conversion handlers (Literal, Enum, Decimal, datetime, bytes, UUID, NumPy scalars) reject invalid input with a
+TypeError.
 
 The message names types only, never the value, and the original error (which often echoes the value) is neither
 chained nor kept as `__context__`. Being a TypeError, it lets unions try their next member.
@@ -7,6 +8,7 @@ chained nor kept as `__context__`. Being a TypeError, it lets unions try their n
 import datetime
 import enum
 import json
+import uuid
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -76,6 +78,9 @@ INVALID_INPUTS = [
     pytest.param(SENTINEL, bytes, id="bytes-bad-padding"),
     pytest.param([SENTINEL], bytes, id="bytes-list"),
     pytest.param({SENTINEL: 1}, Path, id="path-dict"),
+    pytest.param(SENTINEL, uuid.UUID, id="uuid-str"),
+    pytest.param([SENTINEL], uuid.UUID, id="uuid-list"),
+    pytest.param({SENTINEL: SENTINEL}, uuid.UUID, id="uuid-dict"),
 ]
 
 
@@ -105,6 +110,8 @@ def test_messages():
     assert str(_rejected("x", Decimal)) == "Invalid value for <class 'decimal.Decimal'>, got str"
     assert str(_rejected("x", datetime.date)) == "Invalid value for <class 'datetime.date'>, got str"
     assert str(_rejected("abc", bytes)) == "Invalid value for <class 'bytes'>, got str"
+    assert str(_rejected("x", uuid.UUID)) == "Invalid value for <class 'uuid.UUID'>, got str"
+    assert str(_rejected(7, uuid.UUID)) == "Expected a JSON string for <class 'uuid.UUID'>, got int"
 
 
 @pytest.mark.parametrize(

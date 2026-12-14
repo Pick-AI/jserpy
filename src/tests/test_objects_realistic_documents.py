@@ -2634,15 +2634,20 @@ class PageLabels:
     labels: list[str] = field(default_factory=list)
 
 
-def test_absent_field_ignores_its_dataclass_default_limitation():
-    # Documents current behavior, not a promise: the default is not applied, None is passed instead. For `int` that
-    # leaves None in the field; for a Literal or a list None is not a valid value, so the whole object is rejected.
-    assert deserialize_json({}, PageSize).page_size is None
-    with pytest.raises(TypeError):
-        deserialize_json({}, PageOrder)
-    with pytest.raises(TypeError):
-        deserialize_json({}, PageLabels)
+def test_absent_field_takes_its_dataclass_default():
+    assert deserialize_json({}, PageSize) == PageSize(25)
+    assert deserialize_json({}, PageOrder) == PageOrder("asc")
+    assert deserialize_json({}, PageLabels) == PageLabels([])
     assert deserialize_json({"page_size": 50}, PageSize) == PageSize(50)
+
+
+def test_explicit_null_is_not_replaced_by_the_dataclass_default():
+    # null is deserialized as the annotation, like any other value: unchecked for `int`, rejected by a Literal or a list
+    assert deserialize_json({"page_size": None}, PageSize).page_size is None
+    with pytest.raises(TypeError):
+        deserialize_json({"order": None}, PageOrder)
+    with pytest.raises(TypeError):
+        deserialize_json({"labels": None}, PageLabels)
 
 
 def test_all_optional_dataclass_swallows_any_object_in_an_undiscriminated_union_limitation():
@@ -2776,13 +2781,13 @@ class NaivePriceList:
 
 def test_optional_value_object_is_given_null_to_read_limitation():
     # Documents current behavior, not a promise: Optional[X] tries X before NoneType, so X.from_json receives the
-    # null of an unset (or absent) field. Unions only move on after a TypeError: Money.from_json raises one for what
-    # it cannot read, the naive version above leaks its own AttributeError instead.
+    # null of an unset field. Unions only move on after a TypeError: Money.from_json raises one for what it cannot
+    # read, the naive version above leaks its own AttributeError instead. An absent field takes its default, unread.
     assert deserialize_json({"shipping": "USD 3"}, NaivePriceList).shipping.text == "USD 3"
 
-    for payload in ({"shipping": None}, {}):
-        with pytest.raises(AttributeError, match="partition"):
-            deserialize_json(payload, NaivePriceList)
+    with pytest.raises(AttributeError, match="partition"):
+        deserialize_json({"shipping": None}, NaivePriceList)
+    assert deserialize_json({}, NaivePriceList).shipping is None
     careful = deserialize_json({"default_currency": "ILS", "prices": {}, "shipping": None, "bundles": []}, PriceList)
     assert careful.shipping is None
 

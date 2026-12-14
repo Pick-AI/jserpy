@@ -1,4 +1,4 @@
-"""Leaf (scalar-like) values, from trivial to awkward: numbers, strings, dates, Decimal, bytes, paths and enums.
+"""Leaf (scalar-like) values, from trivial to awkward: numbers, strings, dates, Decimal, bytes, paths, UUIDs and enums.
 
 Every leaf is checked at the root and nested in the usual places (dataclass field, Optional, list and tuple item,
 dict value, next to a null, a dict of lists of dataclasses). Each check is two-sided: the JSON the value produces (exact
@@ -179,6 +179,10 @@ class Money(Decimal):
 
 
 class Blob(bytes):
+    pass
+
+
+class TraceId(uuid.UUID):
     pass
 
 
@@ -608,9 +612,20 @@ ENUM_PARAMS = [
     _case("enum-list-value", Palette.WARM, Palette, '["red", "orange"]'),
 ]
 
+SAMPLE_UUID = uuid.UUID("0b7f1f6e-3c1c-4b7a-9d2e-5f6a7b8c9d0e")
+
+UUID_PARAMS = [
+    _case("uuid-nil", uuid.UUID(int=0), uuid.UUID, '"00000000-0000-0000-0000-000000000000"'),
+    _case("uuid-max", uuid.UUID(int=2**128 - 1), uuid.UUID, '"ffffffff-ffff-ffff-ffff-ffffffffffff"'),
+    _case("uuid-version-4", SAMPLE_UUID, uuid.UUID, '"0b7f1f6e-3c1c-4b7a-9d2e-5f6a7b8c9d0e"'),
+    _case("uuid-version-1", uuid.UUID("c232ab00-9414-11ec-b3c8-9f6bdeced846"), uuid.UUID,
+          '"c232ab00-9414-11ec-b3c8-9f6bdeced846"'),
+    _case("uuid-no-rfc-variant", uuid.UUID(int=1), uuid.UUID, '"00000000-0000-0000-0000-000000000001"'),
+]
+
 LEAF_CASES = (
     INT_CASES + FLOAT_CASES + BOOL_CASES + STRING_PARAMS + DATETIME_PARAMS + DECIMAL_PARAMS + BYTES_PARAMS
-    + PATH_PARAMS + ENUM_PARAMS
+    + PATH_PARAMS + UUID_PARAMS + ENUM_PARAMS
 )
 
 # Mixed and Maybe have a None-valued member: next to it a null is ambiguous (see the _limitation test about it)
@@ -624,7 +639,9 @@ FINITE_LEAF_CASES = [
 # member, which makes null ambiguous: see the _limitation test about it)
 LEAF_ANNOTATIONS = [
     pytest.param(annotation, id=annotation.__name__)
-    for annotation in (int, float, bool, str, datetime, date, time, Decimal, bytes, Path, Color, Level, Switch)
+    for annotation in (
+        int, float, bool, str, datetime, date, time, Decimal, bytes, Path, uuid.UUID, Color, Level, Switch,
+    )
 ]
 
 
@@ -1099,6 +1116,7 @@ KEY_CASES = [
     ("enum-flag", Perm.READ | Perm.WRITE, "3"),
     ("enum-int-flag", PermInt.READ | PermInt.EXECUTE, "5"),
     ("enum-tuple-value", Grid.WIDE, "[2, 1]"),
+    ("uuid", SAMPLE_UUID, "0b7f1f6e-3c1c-4b7a-9d2e-5f6a7b8c9d0e"),
 ]
 
 KEY_PARAMS = [pytest.param(key, key_text, id=case_id) for case_id, key, key_text in KEY_CASES]
@@ -1183,8 +1201,8 @@ def test_flag_combination_keys_cannot_be_restored_limitation():
     ],
 )
 def test_int_float_and_bool_keys_cannot_be_restored_limitation(key, annotation):
-    # documents current behavior, not a promise: a JSON key is a string, and only str, Enum and tuple key types are
-    # restored from it
+    # documents current behavior, not a promise: a JSON key is a string, and only str, Enum, tuple and UUID key types
+    # are restored from it
     text = serialize_json({key: "v"})
 
     with pytest.raises(ValueError, match="de-convert"):
@@ -1212,7 +1230,7 @@ def test_non_string_keys_become_strings_without_a_key_annotation_limitation():
     ],
 )
 def test_other_leaf_types_are_not_supported_as_keys_limitation(key):
-    # documents current behavior, not a promise: only str, bool, int, float, Enum and tuple keys are converted
+    # documents current behavior, not a promise: only str, bool, int, float, Enum, tuple and UUID keys are converted
     with pytest.raises(TypeError, match="Unsupported JSON mapping key type"):
         serialize_json({key: 1})
 
@@ -1579,6 +1597,184 @@ def test_empty_and_dot_paths_are_the_same_path_limitation():
     assert deserialize_json("", Path) == Path(".")
 
 
+# --- UUID --------------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Attachment:
+    attachment_id: uuid.UUID
+    replaces: Optional[uuid.UUID] = None
+
+
+@dataclass
+class Message:
+    message_id: uuid.UUID
+    thread_id: uuid.UUID
+    reply_to: Optional[uuid.UUID]
+    attachments: list[Attachment]
+    mentions: tuple[uuid.UUID, ...]
+    read_by: frozenset[uuid.UUID]
+    aliases: dict[str, uuid.UUID]
+    reactions: dict[uuid.UUID, list[str]]
+
+
+def _numbered_uuid(number: int) -> uuid.UUID:
+    return uuid.UUID(int=number)
+
+
+def _numbered_uuid_text(number: int) -> str:
+    return f"00000000-0000-0000-0000-{number:012x}"
+
+
+def make_message() -> Message:
+    return Message(
+        message_id=_numbered_uuid(1),
+        thread_id=_numbered_uuid(2),
+        reply_to=None,
+        attachments=[Attachment(_numbered_uuid(3)), Attachment(_numbered_uuid(4), replaces=_numbered_uuid(3))],
+        mentions=(_numbered_uuid(5), _numbered_uuid(6)),
+        read_by=frozenset({_numbered_uuid(8), _numbered_uuid(7)}),
+        aliases={"author": _numbered_uuid(5)},
+        reactions={_numbered_uuid(6): ["+1"], _numbered_uuid(5): []},
+    )
+
+
+MESSAGE_JSON = {
+    "message_id": _numbered_uuid_text(1),
+    "thread_id": _numbered_uuid_text(2),
+    "reply_to": None,
+    "attachments": [
+        {"attachment_id": _numbered_uuid_text(3), "replaces": None},
+        {"attachment_id": _numbered_uuid_text(4), "replaces": _numbered_uuid_text(3)},
+    ],
+    "mentions": [_numbered_uuid_text(5), _numbered_uuid_text(6)],
+    "read_by": [_numbered_uuid_text(7), _numbered_uuid_text(8)],
+    "aliases": {"author": _numbered_uuid_text(5)},
+    "reactions": {_numbered_uuid_text(6): ["+1"], _numbered_uuid_text(5): []},
+}
+
+
+def test_uuid_round_trips_through_its_canonical_text():
+    value = uuid.uuid4()
+
+    encoded = serialize_json_as_obj(value)
+
+    assert encoded == str(value)
+    assert_strictly_equal(deserialize_json(encoded, uuid.UUID), value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(uuid.UUID("0B7F1F6E-3C1C-4B7A-9D2E-5F6A7B8C9D0E"), id="made-from-upper-case"),
+        pytest.param(uuid.UUID("0b7f1f6e3c1c4b7a9d2e5f6a7b8c9d0e"), id="made-without-hyphens"),
+        pytest.param(uuid.UUID("{0b7f1f6e-3c1c-4b7a-9d2e-5f6a7b8c9d0e}"), id="made-from-braces"),
+        pytest.param(uuid.UUID(int=SAMPLE_UUID.int), id="made-from-an-int"),
+        pytest.param(uuid.UUID(bytes=SAMPLE_UUID.bytes), id="made-from-bytes"),
+    ],
+)
+def test_uuid_is_always_written_as_lower_case_hyphenated_text(value):
+    assert serialize_json(value) == '"0b7f1f6e-3c1c-4b7a-9d2e-5f6a7b8c9d0e"'
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("0B7F1F6E-3C1C-4B7A-9D2E-5F6A7B8C9D0E", id="upper-case"),
+        pytest.param("0b7f1f6e3c1c4b7a9d2e5f6a7b8c9d0e", id="without-hyphens"),
+        pytest.param("{0b7f1f6e-3c1c-4b7a-9d2e-5f6a7b8c9d0e}", id="braces"),
+        pytest.param("urn:uuid:0b7f1f6e-3c1c-4b7a-9d2e-5f6a7b8c9d0e", id="urn"),
+    ],
+)
+def test_uuid_annotation_reads_every_text_that_the_uuid_class_reads(text):
+    assert_strictly_equal(deserialize_json(text, uuid.UUID), SAMPLE_UUID)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        pytest.param("not-a-uuid", id="text"),
+        pytest.param("", id="empty-text"),
+        pytest.param("0b7f1f6e-3c1c-4b7a-9d2e-5f6a7b8c9d0", id="one-digit-short"),
+        pytest.param("0b7f1f6e-3c1c-4b7a-9d2e-5f6a7b8c9d0eff", id="two-digits-long"),
+        pytest.param("0b7f1f6e-3c1c-4b7a-9d2e-5f6a7b8c9dzz", id="not-hexadecimal"),
+        pytest.param(SAMPLE_UUID.int, id="int"),
+        pytest.param(1.5, id="float"),
+        pytest.param(True, id="bool"),
+        pytest.param(None, id="null"),
+        pytest.param([str(SAMPLE_UUID)], id="array"),
+        pytest.param({"hex": SAMPLE_UUID.hex}, id="object"),
+    ],
+)
+def test_uuid_annotation_rejects_what_is_no_uuid_text(data):
+    for annotation in (uuid.UUID, TraceId):
+        with pytest.raises(TypeError):
+            deserialize_json(data, annotation)
+    with pytest.raises(TypeError):
+        deserialize_json({"attachment_id": data}, Attachment)
+    with pytest.raises(TypeError):
+        deserialize_json([str(SAMPLE_UUID), data], list[uuid.UUID])
+
+
+def test_uuid_union_falls_through_to_the_next_member():
+    assert deserialize_json(None, Optional[uuid.UUID]) is None
+    assert deserialize_json(5, uuid.UUID | int) == 5
+    assert deserialize_json("not-a-uuid", uuid.UUID | str) == "not-a-uuid"
+    assert_strictly_equal(deserialize_json(str(SAMPLE_UUID), uuid.UUID | str), SAMPLE_UUID)
+
+
+def test_str_before_uuid_in_a_union_keeps_the_text_limitation():
+    # documents current behavior, not a promise: the first member that accepts the text wins
+    assert deserialize_json(str(SAMPLE_UUID), str | uuid.UUID) == str(SAMPLE_UUID)
+
+
+def test_uuids_in_nested_dataclasses_and_collections():
+    message = make_message()
+
+    assert to_json_value(message) == MESSAGE_JSON
+    restored = assert_round_trip(message, Message)
+    assert_strictly_equal(deserialize_json(MESSAGE_JSON, Message), message)
+    assert all(type(key) is uuid.UUID for key in restored.reactions)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        pytest.param(("message_id",), id="field"),
+        pytest.param(("attachments", 1, "replaces"), id="optional-field-of-a-nested-dataclass"),
+        pytest.param(("mentions", 0), id="tuple-item"),
+        pytest.param(("read_by", 1), id="set-item"),
+        pytest.param(("aliases", "author"), id="dict-value"),
+    ],
+)
+def test_text_that_is_no_uuid_is_rejected_wherever_a_uuid_belongs(path):
+    data = json.loads(json.dumps(MESSAGE_JSON))
+    holder = data
+    for step in path[:-1]:
+        holder = holder[step]
+    holder[path[-1]] = "not-a-uuid"
+
+    with pytest.raises(TypeError):
+        deserialize_json(data, Message)
+
+
+def test_uuid_keys_are_written_as_text_and_restored_as_uuids():
+    value = {_numbered_uuid(2): [1], _numbered_uuid(1): [2]}
+
+    assert serialize_json(value) == (
+        '{"00000000-0000-0000-0000-000000000002": [1], "00000000-0000-0000-0000-000000000001": [2]}'
+    )
+    restored = assert_round_trip(value, dict[uuid.UUID, list[int]])
+    assert [type(key) for key in restored] == [uuid.UUID, uuid.UUID]
+    assert_round_trip({TraceId(int=1): "a"}, dict[TraceId, str])
+
+
+def test_key_that_is_no_uuid_text_is_rejected():
+    with pytest.raises(TypeError, match="Invalid value for"):
+        deserialize_json({"not-a-uuid": 1}, dict[uuid.UUID, int])
+    assert deserialize_json({"not-a-uuid": 1}, dict[uuid.UUID, int] | dict[str, int]) == {"not-a-uuid": 1}
+
+
 # --- Enum --------------------------------------------------------------------------------------------------------
 
 
@@ -1739,6 +1935,10 @@ UNION_CASES = [
     pytest.param("AQID", bytes | None, b"\x01\x02\x03", id="bytes-member"),
     # three characters are not a valid Base64 length
     pytest.param("abc", bytes | str, "abc", id="str-after-bytes"),
+    pytest.param(str(SAMPLE_UUID), uuid.UUID | None, SAMPLE_UUID, id="uuid-member"),
+    pytest.param(None, uuid.UUID | None, None, id="none-after-uuid"),
+    pytest.param("not a uuid", uuid.UUID | str, "not a uuid", id="str-after-uuid"),
+    pytest.param(str(SAMPLE_UUID), date | uuid.UUID, SAMPLE_UUID, id="uuid-after-date"),
 ]
 
 
@@ -1758,7 +1958,7 @@ def test_bytes_before_str_in_a_union_swallows_base64_looking_text_limitation():
 # --- subclasses of leaf types ------------------------------------------------------------------------------------
 
 # Subclasses of str, int, float, Path and Enum are written like their base (the encoder or the handler lookup sees the
-# base), and so are those of datetime, date, time, Decimal and bytes (their handlers are found along the MRO).
+# base), and so are those of datetime, date, time, Decimal, UUID and bytes (their handlers are found along the MRO).
 # (value, JSON text, the handled base type)
 SUBCLASS_CASES = [
     pytest.param(FakeDatetime(2024, 2, 29, 12, 34, 56), '"2024-02-29T12:34:56"', datetime, id="datetime-subclass"),
@@ -1766,6 +1966,7 @@ SUBCLASS_CASES = [
     pytest.param(FakeTime(12, 34, 56), '"12:34:56"', time, id="time-subclass"),
     pytest.param(Money("1.20"), '"1.20"', Decimal, id="decimal-subclass"),
     pytest.param(Blob(b"abc"), '"YWJj"', bytes, id="bytes-subclass"),
+    pytest.param(TraceId(int=7), '"00000000-0000-0000-0000-000000000007"', uuid.UUID, id="uuid-subclass"),
 ]
 
 
@@ -1789,7 +1990,8 @@ def test_subclass_of_a_handled_type_is_written_like_its_base(value, text, base):
 
 @pytest.mark.parametrize(("value", "text", "base"), SUBCLASS_CASES)
 def test_subclass_annotation_restores_a_value_of_the_handled_base(value, text, base):
-    # the result is an instance of the annotated subclass (what fromisoformat, Decimal() and bytes() build from it)
+    # the result is an instance of the annotated subclass (what fromisoformat, Decimal(), UUID() and bytes() build
+    # from it)
     restored = deserialize_json(json.loads(text), type(value))
 
     assert type(restored) is type(value)
@@ -1799,7 +2001,8 @@ def test_subclass_annotation_restores_a_value_of_the_handled_base(value, text, b
 
 @pytest.mark.parametrize(("value", "text", "base"), SUBCLASS_CASES)
 def test_subclass_annotation_still_validates_the_json_string(value, text, base):
-    # not passed through unconverted: a string that is no date, Decimal or Base64 text is a TypeError (unions move on)
+    # not passed through unconverted: a string that is no date, Decimal, UUID or Base64 text is a TypeError (unions
+    # move on)
     for data in ("not a value", None, ["x"], {"a": 1}):
         with pytest.raises(TypeError):
             deserialize_json(data, type(value))
@@ -1830,6 +2033,9 @@ SET_CASES = [
     pytest.param({Color.RED, Color.BLUE, Color.GREEN}, set[Color], '["blue", "green", "red"]', id="str-enum"),
     pytest.param(frozenset({Level.HIGH, Level.LOW}), frozenset[Level], "[1, 2]", id="int-enum"),
     pytest.param({Path("b"), Path("a")}, set[Path], '["a", "b"]', id="paths"),
+    pytest.param({uuid.UUID(int=2), uuid.UUID(int=1), SAMPLE_UUID}, set[uuid.UUID],
+                 '["00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002", '
+                 '"0b7f1f6e-3c1c-4b7a-9d2e-5f6a7b8c9d0e"]', id="uuids"),
     pytest.param({datetime(2024, 1, 1, tzinfo=IST), datetime(2024, 1, 1, tzinfo=UTC_TZ)}, set[datetime],
                  '["2024-01-01T00:00:00+00:00", "2024-01-01T00:00:00+05:30"]', id="datetimes-with-offsets"),
     pytest.param({"z", "\u00e9", "e"}, set[str], '["\\u00e9", "e", "z"]', id="escaped-letter-sorts-first"),
@@ -1965,7 +2171,6 @@ def test_keys_that_differ_only_in_text_do_not_collide():
 @pytest.mark.parametrize(
     ("value", "type_name"),
     [
-        pytest.param(uuid.UUID(int=1), "UUID", id="uuid"),
         pytest.param(timedelta(days=1), "timedelta", id="timedelta"),
         pytest.param(complex(1, 2), "complex", id="complex"),
         pytest.param(Fraction(1, 3), "Fraction", id="fraction"),
