@@ -106,31 +106,55 @@ JSerPy supports JSON primitives and containers together with:
 - `bytes` encoded as Base64
 - `datetime.datetime`, `datetime.date`, and `datetime.time` as ISO-8601 strings
 - `Decimal` as a string, preserving precision and trailing zeroes
+- `uuid.UUID` as its canonical text (`"0b7f1f6e-3c1c-4b7a-9d2e-5f6a7b8c9d0e"`); any
+  text that `uuid.UUID()` reads is restored
 - `Path` and `PurePath`; the annotation decides the class that is restored
   (`PureWindowsPath` stays one)
 - general `Mapping` implementations
 - sets and frozensets as deterministically ordered arrays
 - NumPy arrays and scalars when NumPy is installed
 
-Subclasses of `datetime`, `date`, `time`, `Decimal` and `bytes` are written like
-their base class, and restored as the class in the annotation.
+Subclasses of `datetime`, `date`, `time`, `Decimal`, `UUID` and `bytes` are
+written like their base class, and restored as the class in the annotation.
 
 The target annotation decides how a JSON value is read, and a value of the wrong
 shape raises `TypeError` (so that a `Union` tries its next member). `NewType`,
 `Annotated[X, ...]` and `Final[X]` stand for the type they wrap. A `dict`
-annotation takes only a JSON object (or `null`, which is what a field missing
-from the data is passed as), and `str`, `int`, `float` and `bool` annotations
-never take an object. A JSON scalar of another kind than a `str`, `int`, `float`
-or `bool` annotation (a text for `int`) is not checked.
+annotation takes only a JSON object (or `null`), and `str`, `int`, `float` and
+`bool` annotations never take an object. A JSON scalar of another kind than a
+`str`, `int`, `float` or `bool` annotation (a text for `int`) is not checked.
+
+A dataclass field that is missing from the data takes its declared `default` or
+`default_factory`, so JSON written before a field was added can still be read.
+An explicit `null` is not replaced by the default: it is read as the annotation,
+like any other value. A missing field without a default is passed as `None`.
+
+Type aliases may refer to themselves, also through each other:
+
+```python
+Json = Union[None, bool, int, float, str, list["Json"], dict[str, "Json"]]
+
+
+@dataclass
+class Document:
+    metadata: dict[str, Json] = field(default_factory=dict)
+```
+
+A name inside an alias is looked up in the module of the dataclass (or
+`NamedTuple`) whose field uses the alias, so the alias has to be available there
+under that name. Aliases that know where they were defined work anywhere, also
+as the annotation passed to `deserialize_json()` itself: `type Json = ...`
+statements (Python 3.12), `TypeAliasType("Json", ...)`, and
+`jserpy.json_typing.JSON`.
 
 NumPy notes: `null` is never read as a NumPy value (`Optional[np.ndarray]` and
 `Optional[np.float64]` give `None`), `np.bytes_` is Base64 like `bytes`, and
 `np.longdouble` is written as a JSON number rounded to double precision.
 `np.clongdouble` and `np.complex128` have no JSON form.
 
-Enum and tuple dictionary keys are supported: an Enum key is written as the text
-of its value (`"2"` for a member with the value `2`) and restored as the member
-with that text. Serialization raises an error
+Enum, tuple and UUID dictionary keys are supported: an Enum key is written as the
+text of its value (`"2"` for a member with the value `2`) and restored as the
+member with that text. Serialization raises an error
 rather than silently losing data when distinct keys produce the same JSON key.
 Cyclic references, and structures nested more deeply than the `json` module can
 encode, raise `ValueError` as well.
