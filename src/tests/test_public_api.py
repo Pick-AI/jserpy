@@ -74,3 +74,34 @@ def test_deserialize_json_keeps_existing_public_signature():
         for parameter in parameters.values()
     )
     assert all(parameter.default is Parameter.empty for parameter in parameters.values())
+
+
+def test_registration_functions_are_deliberate_root_exports():
+    from jserpy import _registry
+
+    assert jserpy.register is _registry.register
+    assert jserpy.unregister is _registry.unregister
+    assert {"register", "unregister"} <= set(jserpy.__all__)
+
+
+def test_register_public_signature():
+    parameters = signature(jserpy.register).parameters
+
+    assert tuple(parameters) == ("cls", "encode", "decode", "subclasses", "replace")
+    assert parameters["cls"].kind is Parameter.POSITIONAL_OR_KEYWORD
+    for name in tuple(parameters)[1:]:
+        assert parameters[name].kind is Parameter.KEYWORD_ONLY
+    for name in ("cls", "encode", "decode"):
+        assert parameters[name].default is Parameter.empty
+    assert parameters["subclasses"].default is False
+    assert parameters["replace"].default is False
+    assert signature(jserpy.register).return_annotation is None
+
+
+def test_unregister_public_signature():
+    parameters = signature(jserpy.unregister).parameters
+
+    assert tuple(parameters) == ("cls",)
+    assert parameters["cls"].kind is Parameter.POSITIONAL_OR_KEYWORD
+    assert parameters["cls"].default is Parameter.empty
+    assert signature(jserpy.unregister).return_annotation is None
