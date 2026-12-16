@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-JSerPy is a Python 3.10+ library using a setuptools `src` layout. Package code lives in `src/jserpy/`: `json_handler.py` contains serialization handlers and dispatch logic, while `json_handler_utils.py`, `json_typing.py`, and `jsonable.py` provide supporting protocols and types. Keep intentional public exports in `src/jserpy/__init__.py`. Tests live in `src/tests/` as behavior-specific `test_*.py` modules (compatibility goldens, encoding options, fallback, cycles, mapping keys, NumPy, public API, ...). NumPy support is optional and imported lazily through `src/jserpy/_numpy.py`. Packaging metadata is in `pyproject.toml`; `.github/workflows/python-tests.yml` runs the suite on every supported Python with and without NumPy, and `.github/workflows/python-publish.yml` owns release builds. There is no application entry point or asset directory.
+JSerPy is a Python 3.10+ library using a setuptools `src` layout. Package code lives in `src/jserpy/`: `json_handler.py` contains serialization handlers and dispatch logic, while `json_handler_utils.py`, `json_typing.py`, and `jsonable.py` provide supporting protocols and types. Keep intentional public exports in `src/jserpy/__init__.py`. Tests live in `src/tests/` as behavior-specific `test_*.py` modules (compatibility goldens, encoding options, float notation, fallback, cycles, mapping keys, NumPy, public API, ...). NumPy support is optional and imported lazily through `src/jserpy/_numpy.py`. Packaging metadata is in `pyproject.toml`; `.github/workflows/python-tests.yml` runs the suite on every supported Python with and without NumPy, and `.github/workflows/python-publish.yml` owns release builds. There is no application entry point or asset directory.
 
 ## Build, Test, and Development Commands
 
@@ -15,6 +15,7 @@ python -m pip install -e ".[numpy]" pytest build
 ```
 
 - `python -m pytest src/tests` runs the complete test suite; NumPy tests are skipped when NumPy is not installed, so also run it once in an environment without the `numpy` extra.
+- `src/tests/test_float_notation_postgres.py` is optional and skipped unless `JSERPY_TEST_POSTGRES_DSN` names a PostgreSQL database (a throwaway one) and `psycopg` is installed. It does not run in CI.
 - `python -m build` creates source and wheel distributions in `dist/`, matching the release workflow.
 
 The project does not define a development dependency group, so install `pytest` and `build` explicitly. Use Python 3.10 or newer; implementation code imports `types.UnionType`. Keep sources and tests 3.10-compatible (for example `datetime.timezone.utc`, not `datetime.UTC`).
