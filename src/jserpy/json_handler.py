@@ -1372,22 +1372,23 @@ def serialize_json(
         raise ValueError(_NESTED_TOO_DEEPLY) from error
 
 
-def serialize_json_as_obj(obj: Any, *, fallback: Fallback | None = None) -> "JSON":
+def serialize_json_as_obj(obj: Any, *, allow_nan: bool = True, fallback: Fallback | None = None) -> "JSON":
     """Convert `obj` to a detached, JSON-compatible tree (dicts, lists, str, int, float, bool, None).
 
-    Equal to `json.loads(serialize_json(obj, fallback=fallback))`, for any JSON root, and raises ValueError in the same
-    cases.
+    Equal to `json.loads(serialize_json(obj, allow_nan=allow_nan, fallback=fallback))`, for any JSON root, and raises
+    ValueError in the same cases. By default a NaN or infinite float stays a float in the tree; with `allow_nan=False`
+    one anywhere in `obj` raises ValueError, also as a mapping key or in the result of a handler or `fallback`.
     """
-    text = serialize_json(obj, fallback=fallback)
+    text = serialize_json(obj, allow_nan=allow_nan, fallback=fallback)
     try:
         return cast(JSON, json.loads(text))
     except RecursionError as error:
         raise ValueError(_NESTED_TOO_DEEPLY) from error
 
 
-def serialize_json_as_dict(obj: Any, *, fallback: Fallback | None = None) -> "JSON":
+def serialize_json_as_dict(obj: Any, *, allow_nan: bool = True, fallback: Fallback | None = None) -> "JSON":
     """Backward-compatible alias of `serialize_json_as_obj` (the root is not necessarily a dict)."""
-    return serialize_json_as_obj(obj, fallback=fallback)
+    return serialize_json_as_obj(obj, allow_nan=allow_nan, fallback=fallback)
 
 
 # Whether a `deserialize_json` call is in progress in this context (see `deserialize_json`)

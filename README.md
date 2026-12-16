@@ -90,6 +90,18 @@ json_value["name"] = "Jane"
 ```
 
 The result may be a dictionary, list, string, number, boolean, or `None`.
+
+`serialize_json_as_obj()` accepts `allow_nan` and `fallback`, with the same
+defaults and meaning as in `serialize_json()`. By default a NaN or infinite
+float stays a float in the result. Pass `allow_nan=False` to raise `ValueError`
+for one anywhere in the value, for example before storing the result in a
+database that requires standard JSON:
+
+```python
+serialize_json_as_obj({"score": float("nan")})  # {"score": nan}
+serialize_json_as_obj({"score": float("nan")}, allow_nan=False)  # raises ValueError
+```
+
 `serialize_json_as_dict()` remains available as a compatibility name and accepts
 the same arguments and root values despite its historical name.
 
