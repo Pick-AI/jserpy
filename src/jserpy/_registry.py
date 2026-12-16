@@ -5,7 +5,9 @@ does not know or replace how a known one is handled.
 """
 import threading
 import typing
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from types import UnionType
 from typing import Any, Optional, TypeVar
 
@@ -113,13 +115,48 @@ class HandlerRegistry:
         `subclasses=True`, else None."""
         return self._lookup[cls]
 
+    def __getstate__(self) -> dict[str, Any]:
+        # what a pickled `Codec` carries: the handlers, without the lock and the resolved lookups
+        return {"handlers": self._lookup.handlers}
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        global in_use
+        self._lookup = _Lookup(state["handlers"])
+        self._lock = threading.Lock()
+        # in a process that registered nothing itself, such as a worker, this is how the handlers arrive
+        in_use = in_use or bool(self._lookup.handlers)
+
 
 _global_registry = HandlerRegistry()
 
+# The layers of the lookup for the call in progress, first one first: the global registry alone, or, during a call
+# through a `jserpy.Codec`, the registry of the codec and then the global one (unless `use_global=False`). A context
+# variable, so that each thread and each asyncio task has its own.
+_active: ContextVar[tuple[HandlerRegistry, ...]] = ContextVar("jserpy_registries", default=(_global_registry,))
+
+
+@contextmanager
+def active_registries(registries: tuple[HandlerRegistry, ...]) -> Iterator[None]:
+    """Make `registries` the layers of the lookup, in that order, for the jserpy calls made inside the block."""
+    token = _active.set(registries)
+    try:
+        yield
+    finally:
+        _active.reset(token)
+
 
 def find_custom_handler(cls: Any) -> Optional[CustomHandler]:
-    """The custom handler of `cls`, a class or the origin of a generic alias (`Box` for `Box[int]`), or None."""
-    return _global_registry.find(cls)
+    """The custom handler of `cls`, a class or the origin of a generic alias (`Box` for `Box[int]`), or None.
+
+    A layer is searched completely before the next one: the handler that the first layer has for a base class of
+    `cls` is returned even if the second layer has one for `cls` itself.
+    """
+    for registry in _active.get():
+        # `registry.find(cls)`, without the call
+        handler = registry._lookup[cls]
+        if handler is not None:
+            return handler
+    return None
 
 
 def register(cls: type[T], *, encode: Callable[[T], Any], decode: Callable[[Any, Any], T],
