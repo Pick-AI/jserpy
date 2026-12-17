@@ -8,9 +8,10 @@ Stable and development releases start from a clean main that matches origin/main
 (--snapshot) cuts X.Y.Z[.devN]+g<10 hex of HEAD> from any clean, non-release branch (or a detached
 HEAD); it is published by its git tag alone and never merged back.
 
-Publishing to PyPI is done by the "Upload Python Package" workflow when a GitHub release is
-published, so --release is what ships a version; PyPI rejects snapshots (local version labels),
-which therefore stop at the tag.
+A version ships as its GitHub release (--release) and is installed from its git tag. The
+"Upload Python Package" workflow builds the distributions of each release; its PyPI upload is
+disabled for now (the top of .github/workflows/python-publish.yml says how to re-enable it).
+PyPI rejects snapshots (local version labels), which therefore stop at the tag.
 
 Needs git, uv and (for --release and --pr) an authenticated gh. Run it with uv, which installs the
 script's own dependency: uv run scripts/bump_version.py --patch
@@ -66,7 +67,7 @@ EXAMPLES = """\
 examples (from main, whose pyproject.toml declares 0.1.3):
   uv run scripts/bump_version.py --patch --dry-run              # 0.1.3 -> 0.1.4, plan only
   uv run scripts/bump_version.py --patch --pr                   # prepare, push and open the PR
-  uv run scripts/bump_version.py --version 0.1.4 --release      # tag, push and publish to PyPI
+  uv run scripts/bump_version.py --version 0.1.4 --release      # tag, push and create the release
   uv run scripts/bump_version.py --patch --dev --dry-run        # 0.1.3 -> 0.1.4.dev0, plan only
   uv run scripts/bump_version.py --dev --dry-run                # 0.1.4.dev0 -> 0.1.4.dev1
   uv run scripts/bump_version.py --final --dry-run              # 0.1.4.devN -> 0.1.4
@@ -799,7 +800,7 @@ class ReleaseFlow:
             )
         elif self.args.release:
             raise ValueError(
-                "--release publishes through the PyPI workflow, which rejects a snapshot's local "
+                "--release cuts a GitHub release meant for PyPI, which rejects a snapshot's local "
                 "version label; use --tag to publish the snapshot as a git tag"
             )
 
@@ -1002,7 +1003,6 @@ class ReleaseFlow:
                 if existing
                 else "Would create GitHub "
                 + ("prerelease (--prerelease --latest=false)" if self.is_dev else "Release")
-                + ", which the PyPI workflow publishes"
             )
         if self.args.pr:
             print("Would ensure a release PR to main exists")
@@ -1047,8 +1047,8 @@ class ReleaseFlow:
                     ).stdout.strip()
                 )
                 print(
-                    f"The PyPI workflow publishes {self.name} {self.version} from this release: "
-                    f"https://github.com/{self.repo}/actions"
+                    f"The PyPI upload is disabled, so install {self.name} {self.version} from "
+                    f"its tag: git+https://github.com/{self.repo}.git@{self.tag}"
                 )
         if self.args.pr:
             prs = json.loads(
@@ -1166,8 +1166,8 @@ def main() -> None:
     parser.add_argument(
         "--release",
         action="store_true",
-        help="Tag, push and create the GitHub release, which the PyPI workflow then publishes "
-        "(a prerelease for X.Y.Z.devN; refused for a snapshot)",
+        help="Tag, push and create the GitHub release (a prerelease for X.Y.Z.devN; refused for "
+        "a snapshot)",
     )
     parser.add_argument(
         "--pr",

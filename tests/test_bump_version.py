@@ -624,7 +624,7 @@ def test_snapshot_refuses_pr_and_release(repository):
     feature_branch(repository)
     with pytest.raises(ValueError, match="never merged"):
         flow(repository, version=None, bump="snapshot", pr=True).execute()
-    with pytest.raises(ValueError, match="PyPI workflow, which rejects"):
+    with pytest.raises(ValueError, match="meant for PyPI, which rejects"):
         flow(repository, version=None, bump="snapshot", release=True).execute()
     assert not [r for r in remote_refs(repository) if "release" in r or "tags" in r]
 
