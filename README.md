@@ -214,6 +214,212 @@ dataclasses and containers deserialize as deeply as `json.loads()` parses.
 still recurse: beyond the Python recursion limit, the outermost call raises
 `ValueError`, as it does for input that never stops nesting (cyclic input).
 
+## Custom types
+
+`jserpy.register()` adds a class that JSerPy does not support, with one
+function for each direction:
+
+```python
+import json
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Optional, Union
+
+import jserpy
+from jserpy import deserialize_json, serialize_json
+
+
+class Money:
+    def __init__(self, amount: Decimal, currency: str):
+        self.amount = amount
+        self.currency = currency
+
+
+def encode_money(money):
+    return {"amount": money.amount, "currency": money.currency}
+
+
+def decode_money(data, cls):
+    return cls(deserialize_json(data["amount"], Decimal), data["currency"])
+
+
+jserpy.register(Money, encode=encode_money, decode=decode_money)
+
+
+@dataclass
+class Order:
+    total: Money
+    tip: Optional[Money] = None
+
+
+order = Order(total=Money(Decimal("9.90"), "EUR"))
+json_str = serialize_json(order)
+# {"total": {"amount": "9.90", "currency": "EUR"}, "tip": null}
+assert deserialize_json(json.loads(json_str), Order).total.amount == Decimal("9.90")
+```
+
+`encode(value)` returns anything JSerPy can serialize, and the result is
+serialized in turn: here a dictionary that holds a `Decimal`. `decode(data, cls)`
+receives the JSON value and the annotation, and returns the object; for a
+nested part it calls `deserialize_json()`. Both functions are required. The
+class then works wherever a supported type does: as a dataclass field, in
+lists, tuples, sets and dictionary values, in `Optional` and other unions.
+
+### Overriding a supported type
+
+A registered handler is looked up before the built-in ones, so it also replaces
+how a supported type (`datetime`, an enum, a dataclass, a `Jsonable`, ...) is
+written and read:
+
+```python
+from enum import Enum
+
+
+class Color(Enum):
+    RED = 1
+
+
+jserpy.register(
+    Enum,
+    encode=lambda member: member.name,
+    decode=lambda data, cls: cls[data],
+    subclasses=True,
+)
+serialize_json([Color.RED])
+# ["RED"]
+deserialize_json(["RED"], list[Color])
+# [<Color.RED: 1>]
+
+jserpy.unregister(Enum)
+serialize_json([Color.RED])
+# [1]
+```
+
+- A handler serves the class it is registered for. With `subclasses=True` it
+  also serves the subclasses that have no nearer registration (here every
+  enum). Classes added with `ABC.register()` are not matched.
+- A generic class is registered itself (`Box`, not `Box[int]`), and `decode`
+  receives the whole annotation (`Box[int]`).
+- Registering a class that already has a handler raises `ValueError` unless
+  `replace=True`. `unregister()` raises `KeyError` for a class that has no
+  handler of its own.
+
+### Codecs and the lookup order
+
+`jserpy.register()` is global. A `Codec` has handlers of its own, used only by
+the calls made through it:
+
+```python
+from datetime import datetime, timezone
+
+legacy = jserpy.Codec()
+legacy.register(
+    datetime,
+    encode=lambda moment: int(moment.timestamp()),
+    decode=lambda data, cls: cls.fromtimestamp(data, timezone.utc),
+)
+
+paid = {"at": datetime(2026, 1, 2, tzinfo=timezone.utc), "total": order.total}
+legacy.serialize_json(paid)
+# {"at": 1767312000, "total": {"amount": "9.90", "currency": "EUR"}}
+serialize_json(paid["at"])
+# "2026-01-02T00:00:00+00:00"
+legacy.deserialize_json(1767312000, datetime)
+# datetime.datetime(2026, 1, 2, 0, 0, tzinfo=datetime.timezone.utc)
+```
+
+The functions and methods:
+
+- `jserpy.register(cls, *, encode, decode, subclasses=False, replace=False)`
+  and `jserpy.unregister(cls)`
+- `jserpy.Codec(*, use_global=True)`, with `register()` and `unregister()` as
+  above for its own handlers, and with the arguments, results and errors of
+  the module functions:
+  - `serialize_json(obj, *, ensure_ascii=True, allow_nan=True, indent=None,
+    separators=None, sort_keys=False, fallback=None, float_notation="repr")`
+  - `serialize_json_as_obj(obj, *, allow_nan=True, fallback=None)`
+  - `deserialize_json(data, cls)`
+
+For every value and every annotation, a handler is looked for in this order:
+
+1. the handlers of the codec, in a call made through one;
+2. the handlers of `jserpy.register()`, as they are at the time of the call
+   (skipped by a `Codec(use_global=False)`);
+3. the built-in handlers;
+4. `fallback`, when serializing.
+
+A layer is searched completely before the next one: the handler that a codec
+has for a base class, registered with `subclasses=True`, is used before a
+global handler for the class itself. The same class may have a handler in a
+codec and a global one.
+
+A `jserpy.serialize_json()` or `jserpy.deserialize_json()` call made during a
+call through a codec (by an `encode`, `decode` or `fallback` function, a
+`to_json()` or `from_json()` method) uses that codec too, as `decode_money` does.
+
+### The `decode` contract
+
+- `decode` is never called with `null`: an `Optional` annotation reads it as
+  `None`, and any other annotation of the class raises `TypeError`.
+- A `TypeError` from `decode` means that the data is not of that type, and a
+  union tries its next member. `ValueError`, `ArithmeticError` and
+  `LookupError` (`KeyError`, `IndexError`) are turned into such a `TypeError`;
+  its message names types only, and the original error is chained. Any other
+  exception passes through unchanged, as does the `ValueError` of
+  `deserialize_json()` for a nested part that is nested too deeply.
+- The data is passed as it is, not copied.
+
+```python
+deserialize_json(None, Optional[Money])
+# None
+deserialize_json(["free"], list[Union[Money, str]])
+# ['free']
+```
+
+### What cannot be registered
+
+`register()` raises `TypeError` for anything that is not a class (`list[int]`,
+a union, `Literal[...]`, `Any`, a `TypeVar`), and for the types that JSON is
+made of, `str`, `int`, `float`, `bool`, `NoneType`, `list`, `tuple` and `dict`,
+as well as `object` and `types.UnionType`. Their subclasses can be registered:
+a `NamedTuple` class, a `dict` subclass, `class UserId(str)`, an enum that is
+also a `str`.
+
+### Mapping keys
+
+An object of a registered class can be a dictionary key when its `encode`
+returns a `str`: that text is the key, and `decode` receives it. Any other
+result raises `TypeError` for the key.
+
+```python
+from datetime import date
+
+visits = {date(2026, 1, 2): 3}
+serialize_json(visits)
+# raises TypeError: Unsupported JSON mapping key type: datetime.date
+
+jserpy.register(
+    date, encode=date.isoformat, decode=lambda data, cls: cls.fromisoformat(data)
+)
+json_str = serialize_json(visits)
+# {"2026-01-02": 3}
+assert deserialize_json(json.loads(json_str), dict[date, int]) == visits
+```
+
+A handler for `UUID` or for an enum also changes how their keys are written.
+Distinct keys with the same text still raise `ValueError`, and `sort_keys`
+orders the keys by their text. `float_notation` does not apply to keys.
+
+### Threads and processes
+
+- Registering is safe from any thread. A registration is seen by the calls
+  that start after it, so register at startup.
+- The codec in use is tracked for each thread and each asyncio task.
+- Handlers are not shared between processes. With the `spawn` and
+  `forkserver` start methods, register globally at the import of a module that
+  the worker imports. Keep a `Codec` as a module-level object; it can be
+  pickled when its functions can (module-level functions, not lambdas).
+
 ## Contributing
 
 Contributions are welcome. Run the test suite with:

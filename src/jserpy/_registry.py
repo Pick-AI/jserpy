@@ -15,6 +15,9 @@ T = TypeVar("T")
 
 # What a `decode` function raises, besides TypeError, for data that is not of its type
 _MISMATCH_ERRORS = (ValueError, ArithmeticError, LookupError)
+# The message of the ValueError that `deserialize_json` raises for input nested too deeply. It is here because
+# `CustomHandler.deserialize` tells that error by it from the ValueError of a mismatch.
+NESTED_TOO_DEEPLY_TO_DESERIALIZE = "JSON structure is nested too deeply to deserialize"
 
 # The types that JSON is made of (the stdlib encoder writes them without asking anyone), and the ones that every class
 # or every union would match. Their subclasses can have a handler.
@@ -44,6 +47,10 @@ class CustomHandler:
         try:
             return self._decode(data, cls)
         except _MISMATCH_ERRORS as error:
+            if type(error) is ValueError and error.args == (NESTED_TOO_DEEPLY_TO_DESERIALIZE,):
+                # not a mismatch: a `deserialize_json` call made by `decode` found the data nested too deeply, and
+                # the outer call has to raise that same ValueError, not let a union try its next member
+                raise
             # A TypeError, which unions need to try their next member. It names types only: the original error, which
             # may echo the data, is chained.
             raise TypeError(f"Invalid value for {cls}, got {type(data).__name__}") from error
@@ -91,7 +98,8 @@ class HandlerRegistry:
         global in_use
         # `typing.Any` is a class from Python 3.11, and `isinstance(list[int], type)` is true before it
         if not isinstance(cls, type) or cls is Any or typing.get_origin(cls) is not None:
-            raise TypeError(f"Expected a class to register a handler for, got {cls!r}")
+            # the type of the argument, not the argument: it may be a value passed by mistake
+            raise TypeError(f"Expected a class to register a handler for, got {type(cls).__name__}")
         if cls in _RESERVED_TYPES:
             raise TypeError(f"A handler cannot be registered for {cls.__name__}")
 
@@ -161,7 +169,10 @@ def find_custom_handler(cls: Any) -> Optional[CustomHandler]:
 
 def register(cls: type[T], *, encode: Callable[[T], Any], decode: Callable[[Any, Any], T],
              subclasses: bool = False, replace: bool = False) -> None:
-    """Register `encode` and `decode` as the handler of the class `cls`, for every jserpy call in the process.
+    """Register `encode` and `decode` as the handler of the class `cls`, for the jserpy calls of the whole process.
+
+    The exceptions are the calls made through a `jserpy.Codec`: one that has a handler of its own for the class uses
+    that one, and one created with `use_global=False` uses none of the handlers registered here.
 
     The handler is used before the built-in ones, so `cls` may be a class jserpy does not know or one it already
     handles (`datetime`, an `Enum`, a dataclass, ...). With `subclasses=True` it also serves the subclasses of `cls`
@@ -171,6 +182,9 @@ def register(cls: type[T], *, encode: Callable[[T], Any], decode: Callable[[Any,
     `decode(data, cls)` receives the JSON value and the annotation (`Box[int]` as a whole) and returns the object. It
     is never called with null. A TypeError from it means that the data is not of that type (a union then tries its
     next member); ValueError, ArithmeticError and LookupError are turned into such a TypeError.
+
+    An object of `cls` can be a mapping key if `encode` returns a str for it: that text is the key, and `decode`
+    receives it. Any other result raises TypeError for the key.
 
     Raises TypeError if `cls` is not a class or is one of str, int, float, bool, NoneType, list, tuple, dict, object
     and types.UnionType (their subclasses can be registered), and ValueError if `cls` already has a handler and

@@ -10,7 +10,7 @@ from typing import Any, Generic, Literal, NamedTuple, Optional, TypeVar, Union, 
 import pytest
 
 import jserpy
-from jserpy import _registry, deserialize_json, serialize_json
+from jserpy import _registry, deserialize_json, json_handler, serialize_json
 from jserpy.jsonable import Jsonable
 
 T = TypeVar("T")
@@ -60,6 +60,11 @@ class Point:
 @dataclass
 class Point3D(Point):
     z: int = 0
+
+
+@dataclass
+class Chain:
+    next: Optional["Chain"] = None
 
 
 class Shape(ABC):
@@ -283,11 +288,15 @@ def test_generic_class_matches_by_origin_and_decode_receives_the_whole_annotatio
 
 
 @pytest.mark.parametrize(
-    "not_a_class", [list[int], Union[int, str], Optional[Money], Literal["a"], Any, T, None, "Money", EUR]
+    "not_a_class",
+    [list[int], Union[int, str], Optional[Money], Literal["a"], Any, T, None, "Money", EUR, "SECRET", ["SECRET"]],
 )
 def test_register_refuses_what_is_not_a_class(not_a_class):
-    with pytest.raises(TypeError, match="Expected a class"):
+    with pytest.raises(TypeError, match="Expected a class") as raised:
         jserpy.register(not_a_class, encode=encode_money, decode=decode_money)
+    # the type of the argument, never the argument: it may be a value passed by mistake
+    assert str(raised.value).endswith(f", got {type(not_a_class).__name__}")
+    assert "SECRET" not in str(raised.value)
 
 
 @pytest.mark.parametrize("reserved", [str, int, float, bool, type(None), list, tuple, dict, object, UnionType])
@@ -344,6 +353,23 @@ def test_mismatch_error_of_decode_becomes_a_chained_type_error_without_the_data(
     assert str(raised.value) == f"Invalid value for {Money}, got str"
     # a TypeError, so a union moves on to its next member
     assert deserialize_json("SECRET", Union[Money, str]) == "SECRET"
+
+
+def test_depth_error_of_a_nested_call_in_decode_stays_a_value_error(monkeypatch):
+    # jserpy's own error for input nested too deeply (here cyclic) is not a mismatch: it is not turned into a
+    # TypeError, which would also make a union try its next member
+    monkeypatch.setattr(json_handler, "_MAX_DESERIALIZE_DEPTH", 100)
+    jserpy.register(
+        Box, encode=lambda box: {"item": box.item}, decode=lambda data, cls: cls(deserialize_json(data["item"], Chain))
+    )
+    cyclic: dict[str, Any] = {}
+    cyclic["next"] = cyclic
+
+    for cls in (Box, Union[Box, dict]):
+        with pytest.raises(ValueError) as raised:
+            deserialize_json({"item": cyclic}, cls)
+        assert type(raised.value) is ValueError and raised.value.__cause__ is None
+        assert str(raised.value) == "JSON structure is nested too deeply to deserialize"
 
 
 def test_type_error_of_decode_passes_unchanged_and_a_union_moves_on():
