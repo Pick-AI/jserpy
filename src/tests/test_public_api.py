@@ -1,5 +1,5 @@
 from inspect import Parameter, signature
-from typing import get_type_hints
+from typing import Literal, get_type_hints
 
 import jserpy
 from jserpy import (
@@ -35,6 +35,7 @@ def test_serialize_json_public_signature():
         "separators",
         "sort_keys",
         "fallback",
+        "float_notation",
     )
     assert parameters["obj"].kind is Parameter.POSITIONAL_OR_KEYWORD
     assert parameters["obj"].default is Parameter.empty
@@ -46,16 +47,20 @@ def test_serialize_json_public_signature():
     assert parameters["separators"].default is None
     assert parameters["sort_keys"].default is False
     assert parameters["fallback"].default is None
+    assert parameters["float_notation"].default == "repr"
+    assert get_type_hints(serialize_json)["float_notation"] == Literal["repr", "plain"]
     assert get_type_hints(serialize_json)["return"] is str
 
 
 def test_intermediate_public_signatures_and_return_types():
     for serializer in (serialize_json_as_obj, serialize_json_as_dict):
         parameters = signature(serializer).parameters
-        assert tuple(parameters) == ("obj", "fallback")
+        assert tuple(parameters) == ("obj", "allow_nan", "fallback")
         assert parameters["obj"].kind is Parameter.POSITIONAL_OR_KEYWORD
         assert parameters["obj"].default is Parameter.empty
-        assert parameters["fallback"].kind is Parameter.KEYWORD_ONLY
+        for name in ("allow_nan", "fallback"):
+            assert parameters[name].kind is Parameter.KEYWORD_ONLY
+        assert parameters["allow_nan"].default is True
         assert parameters["fallback"].default is None
         assert get_type_hints(serializer)["return"] == JSON
 
