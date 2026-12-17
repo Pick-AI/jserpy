@@ -1,6 +1,7 @@
 import base64
 import datetime
 import json
+import secrets
 import sys
 import typing
 from abc import ABC, abstractmethod
@@ -31,11 +32,30 @@ J = TypeVar('J', bound=Union[Jsonable, Dataclass])
 JJ = TypeVar('JJ', bound=Jsonable)
 DC = TypeVar('DC', bound=dataclass)
 Fallback = Callable[[Any], Any]
+# How `serialize_json` writes floats: "repr" as the `json` module does (1e+30, 1e-05), "plain" without an exponent and
+# with a decimal point (1000000000000000000000000000000.0, 0.00001)
+FloatNotation = typing.Literal["repr", "plain"]
+_FLOAT_NOTATIONS = typing.get_args(FloatNotation)
 
 
 def _type_name(value: Any) -> str:
     value_type = type(value)
     return f"{value_type.__module__}.{value_type.__qualname__}"
+
+
+def _plain_float_text(text: str) -> str:
+    """Rewrite the repr of a float that has an exponent ("-1.5e+20", "1e-05") without the exponent.
+
+    The result has the same digits and always a decimal point ("-150000000000000000000.0", "0.00001").
+    """
+    mantissa, _, exponent = text.partition("e")
+    sign = "-" if mantissa.startswith("-") else ""
+    whole, _, fraction = mantissa.lstrip("-").partition(".")
+    shift = int(exponent)
+    if shift > 0:
+        # repr has an exponent from 1e16 on and at most 17 digits, so the shift covers the whole fraction
+        return f"{sign}{whole}{fraction}{'0' * (shift - len(fraction))}.0"
+    return f"{sign}0.{'0' * (-shift - 1)}{whole}{fraction}"
 
 
 _NESTED_TOO_DEEPLY = "JSON structure is nested too deeply to serialize"
@@ -143,12 +163,45 @@ class _SerializationContext:
     `prepare` normalizes containers (mapping keys, tuples, sets, ...) before they reach `json.dumps`, and tracks
     the containers currently being converted so that cycles fail predictably. Error messages never include the
     serialized values, only type names.
+
+    With `float_notation="plain"` the stdlib encoder still writes the text, and it has no hook for floats. So
+    `prepare` replaces each float that the encoder would write with an exponent by a marker, the string
+    `id + plain text + id` with an id that is random for each call, and `unmark_floats` removes the quotes and the ids
+    from the encoded text. Markers are made only for values of the document itself: they are switched off
+    (`_float_marker` is None) while a part of it is encoded on its own, for the order of a set and for a tuple key.
     """
 
-    def __init__(self, *, fallback: Fallback | None, allow_nan: bool):
+    def __init__(self, *, fallback: Fallback | None, allow_nan: bool, float_notation: FloatNotation = "repr"):
         self.fallback = fallback
         self.allow_nan = allow_nan
         self._active_ids: set[int] = set()
+        self._float_marker: str | None = secrets.token_hex(16) if float_notation == "plain" else None
+        self._marked_floats = 0
+
+    def _mark_float(self, value: float) -> float | str:
+        """Return the marker of `value` if the encoder would write it with an exponent, otherwise `value` itself."""
+        # float.__abs__ and float.__repr__, not abs() and repr(): the encoder writes a subclass (also np.float64) as
+        # the float it is, whatever the subclass overrides
+        magnitude = float.__abs__(value)
+        if not (magnitude >= 1e16 or 0.0 < magnitude < 1e-4):
+            # the range in which repr has no exponent, and NaN: checked first because it is faster than repr
+            return value
+        text = float.__repr__(value)
+        if "e" not in text:
+            # infinity
+            return value
+        self._marked_floats += 1
+        return f"{self._float_marker}{_plain_float_text(text)}{self._float_marker}"
+
+    def unmark_floats(self, text: str) -> str:
+        """Turn the markers in the encoded `text` into JSON numbers."""
+        if not self._marked_floats:
+            return text
+        opening = '"' + cast(str, self._float_marker)
+        closing = cast(str, self._float_marker) + '"'
+        if text.count(opening) != self._marked_floats or text.count(closing) != self._marked_floats:
+            raise RuntimeError("Internal error: float markers do not match the encoded JSON text")
+        return text.replace(opening, "").replace(closing, "")
 
     @contextmanager
     def tracking(self, value: Any):
@@ -195,6 +248,8 @@ class _SerializationContext:
                 raise ValueError("Cyclic reference detected during JSON serialization")
 
             if not isinstance(value, (Mapping, list, tuple)) and not _is_jsonable_primitive(value):
+                if self._float_marker is not None and isinstance(value, float):
+                    return self._mark_float(value)
                 return value
 
             if len(stack) >= _MAX_PREPARE_DEPTH:
@@ -257,15 +312,7 @@ class _SerializationContext:
             return self.convert_key(enum_value)
 
         if isinstance(key, tuple):
-            return _encode_json(
-                key,
-                context=self,
-                ensure_ascii=True,
-                allow_nan=self.allow_nan,
-                indent=None,
-                separators=None,
-                sort_keys=False,
-            )
+            return self._encode_part(key, separators=None, sort_keys=False)
 
         if isinstance(key, str):
             return str.__str__(key)
@@ -286,22 +333,37 @@ class _SerializationContext:
 
     def prepare_set(self, value: set[Any] | frozenset[Any]) -> list[JSON]:
         # Sets have no order: sort the items by their canonical (compact, sorted-keys) JSON text, not by repr().
+        # That text never has float markers, so the order does not depend on the float notation: the floats of the
+        # sorted items are marked afterwards.
         normalized_items: list[tuple[str, JSON]] = []
         with self.tracking(value):
             for item in value:
-                canonical = _encode_json(
-                    item,
-                    context=self,
-                    ensure_ascii=True,
-                    allow_nan=self.allow_nan,
-                    indent=None,
-                    separators=(",", ":"),
-                    sort_keys=True,
-                )
+                canonical = self._encode_part(item, separators=(",", ":"), sort_keys=True)
                 normalized_items.append((canonical, cast(JSON, json.loads(canonical))))
 
         normalized_items.sort(key=lambda item: item[0])
-        return [item for _, item in normalized_items]
+        items = [item for _, item in normalized_items]
+        return items if self._float_marker is None else self.prepare(items)
+
+    def _encode_part(self, value: Any, *, separators: tuple[str, str] | None, sort_keys: bool) -> str:
+        """Encode a part of the document on its own, without float markers.
+
+        The text is not a part of the result (it orders a set), or it is a JSON string in it (a tuple key), where
+        `unmark_floats` could not remove a marker.
+        """
+        marker, self._float_marker = self._float_marker, None
+        try:
+            return _encode_json(
+                value,
+                context=self,
+                ensure_ascii=True,
+                allow_nan=self.allow_nan,
+                indent=None,
+                separators=separators,
+                sort_keys=sort_keys,
+            )
+        finally:
+            self._float_marker = marker
 
     def prepare_with_handler(
         self,
@@ -1343,19 +1405,28 @@ def serialize_json(
     separators: tuple[str, str] | None = None,
     sort_keys: bool = False,
     fallback: Fallback | None = None,
+    float_notation: FloatNotation = "repr",
 ) -> str:
     """Serialize `obj` to a JSON string.
 
-    The keyword-only arguments are forwarded to `json.dumps`. `fallback` is called for a value that no registered
-    handler supports; its result is serialized recursively. With no extra arguments the output is identical to
-    previous versions.
+    `ensure_ascii`, `allow_nan`, `indent`, `separators` and `sort_keys` are forwarded to `json.dumps`. `fallback` is
+    called for a value that no registered handler supports; its result is serialized recursively. With no extra
+    arguments the output is identical to previous versions.
 
-    Raises ValueError for a cyclic reference, and for a structure nested more deeply than the `json` module can encode
-    (including a handler or fallback that recurses without bound).
+    `float_notation="plain"` writes every finite float without an exponent and with a decimal point
+    (`1000000000000000000000000000000.0` for 1e30, `0.00001` for 1e-05), so that a system that rewrites JSON numbers
+    in its own way, such as PostgreSQL `jsonb`, gives back a float and not an int. The digits are those of the default
+    `"repr"` notation. Mapping keys, which are JSON strings, and the order of set items do not change.
+
+    Raises ValueError for a cyclic reference, for a structure nested more deeply than the `json` module can encode
+    (including a handler or fallback that recurses without bound), and for an unknown `float_notation`.
     """
-    context = _SerializationContext(fallback=fallback, allow_nan=allow_nan)
+    if float_notation not in _FLOAT_NOTATIONS:
+        raise ValueError('float_notation must be "repr" or "plain"')
+
+    context = _SerializationContext(fallback=fallback, allow_nan=allow_nan, float_notation=float_notation)
     try:
-        return _encode_json(
+        text = _encode_json(
             obj,
             context=context,
             ensure_ascii=ensure_ascii,
@@ -1364,6 +1435,7 @@ def serialize_json(
             separators=separators,
             sort_keys=sort_keys,
         )
+        return context.unmark_floats(text)
     except RecursionError as error:
         # jserpy's own walk is iterative, but the stdlib encoder still recurses (in C, through `CustomEncoder.default`
         # for handler-converted values, and in Python with `indent` before 3.13), as do the encoding of nested sets

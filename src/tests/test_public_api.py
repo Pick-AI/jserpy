@@ -1,5 +1,5 @@
 from inspect import Parameter, signature
-from typing import get_type_hints
+from typing import Literal, get_type_hints
 
 import jserpy
 from jserpy import (
@@ -35,6 +35,7 @@ def test_serialize_json_public_signature():
         "separators",
         "sort_keys",
         "fallback",
+        "float_notation",
     )
     assert parameters["obj"].kind is Parameter.POSITIONAL_OR_KEYWORD
     assert parameters["obj"].default is Parameter.empty
@@ -46,6 +47,8 @@ def test_serialize_json_public_signature():
     assert parameters["separators"].default is None
     assert parameters["sort_keys"].default is False
     assert parameters["fallback"].default is None
+    assert parameters["float_notation"].default == "repr"
+    assert get_type_hints(serialize_json)["float_notation"] == Literal["repr", "plain"]
     assert get_type_hints(serialize_json)["return"] is str
 
 

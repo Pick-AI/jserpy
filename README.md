@@ -64,6 +64,7 @@ The available controls are:
 - `separators: tuple[str, str] | None = None`
 - `sort_keys: bool = False`
 - `fallback: Callable[[Any], Any] | None = None`
+- `float_notation: Literal["repr", "plain"] = "repr"` (see [Float notation](#float-notation))
 
 A fallback handles values for which JSerPy has no registered handler. Registered
 handlers always take precedence, and a fallback result is processed recursively:
@@ -76,6 +77,42 @@ json_str = serialize_json(
 ```
 
 `serialize_json()` returns a string and does not append a trailing newline.
+
+## Float notation
+
+By default a float is written as the `json` module writes it, with an exponent
+when it is large or small. Some systems read JSON numbers and write them again
+in their own way: PostgreSQL `jsonb` stores `1e+30` as
+`1000000000000000000000000000000`, which Python then reads as an `int`. With
+`float_notation="plain"` every finite float is written without an exponent and
+with a decimal point, so it is still a float after such a round trip:
+
+```python
+value = {"mass": 1e30, "ratio": 1e-05, "price": 1.25, "count": 42}
+
+serialize_json(value)
+# {"mass": 1e+30, "ratio": 1e-05, "price": 1.25, "count": 42}
+serialize_json(value, float_notation="plain")
+# {"mass": 1000000000000000000000000000000.0, "ratio": 0.00001, "price": 1.25, "count": 42}
+```
+
+Only the notation changes: the digits are the same, and the text reads back as
+the same float. It applies to every float in the document, also in the result
+of a handler or `fallback` and in NumPy values, and works with every other
+control. Any other value of `float_notation` raises `ValueError`.
+
+Limits:
+
+- It helps with systems that keep the decimal point. A system that drops `.0`
+  (JavaScript writes `1.0` as `1`) still turns such a float into an integer.
+- Mapping keys are JSON strings and do not change (a float key stays
+  `"1e+30"`), and neither does the order of set items.
+- NaN and infinity are not affected: `allow_nan` decides, as before.
+- `-0.0` is written as `-0.0`, but PostgreSQL `jsonb` gives back `0.0`.
+- Very large and very small floats get long: more than 300 characters at the
+  ends of the float range.
+- `serialize_json_as_obj()` returns Python floats and has no such option; pass
+  its result to `serialize_json(..., float_notation="plain")`.
 
 ## Intermediate JSON values
 
