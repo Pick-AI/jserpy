@@ -22,6 +22,7 @@ from uuid import UUID
 
 from typing_inspect import get_origin
 
+from jserpy import _registry
 from jserpy.json_handler_utils import Dataclass, is_primitive
 from jserpy.json_typing import JSON
 from jserpy.jsonable import Jsonable
@@ -127,7 +128,7 @@ def _normalize_annotation(cls: Any) -> Any:
 
 
 def _is_jsonable_primitive(value: Any) -> bool:
-    """Whether `value` is a `Jsonable` that subclasses str, int or float.
+    """Whether `value` is a `Jsonable`, or has a custom handler, and subclasses str, int or float.
 
     The stdlib encoder writes such a value as the primitive, without calling `default`: it needs to reach its handler
     before that.
@@ -135,7 +136,10 @@ def _is_jsonable_primitive(value: Any) -> bool:
     return (
         type(value) not in _NATIVE_JSON_TYPES
         and isinstance(value, (str, int, float))
-        and isinstance(value, Jsonable)
+        and (
+            isinstance(value, Jsonable)
+            or (_registry.in_use and _registry.find_custom_handler(type(value)) is not None)
+        )
     )
 
 
@@ -1270,11 +1274,17 @@ def is_valid_class(cls: Type[T]) -> bool:
     return True
 
 
-def _get_handler(cls: type[T]) -> typing.Optional[type[JsonSerializingHandler]]:
+def _get_handler(cls: type[T]) -> Union[type[JsonSerializingHandler], _registry.CustomHandler, None]:
     # typing.get_origin (unlike typing_inspect's) recognizes `X | Y` unions, incl. ones containing generics
     cls_origin = cast(type, typing.get_origin(cls))
     if cls_origin is None:
         cls_origin = cls
+
+    if _registry.in_use:
+        # a custom handler (see `jserpy.register`) comes before the built-in ones, so that it can replace them
+        custom_handler = _registry.find_custom_handler(cls_origin)
+        if custom_handler is not None:
+            return custom_handler
 
     handler = _handlers.get(cls_origin)
     if handler is not None:
