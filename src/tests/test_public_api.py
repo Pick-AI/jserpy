@@ -1,6 +1,8 @@
 from inspect import Parameter, signature
 from typing import Literal, get_type_hints
 
+import pytest
+
 import jserpy
 from jserpy import (
     deserialize_json,
@@ -105,3 +107,36 @@ def test_unregister_public_signature():
     assert parameters["cls"].kind is Parameter.POSITIONAL_OR_KEYWORD
     assert parameters["cls"].default is Parameter.empty
     assert signature(jserpy.unregister).return_annotation is None
+
+
+def test_codec_is_a_deliberate_root_export():
+    from jserpy.codec import Codec
+
+    assert jserpy.Codec is Codec
+    assert "Codec" in jserpy.__all__
+    parameters = signature(Codec).parameters
+    assert tuple(parameters) == ("use_global",)
+    assert parameters["use_global"].kind is Parameter.KEYWORD_ONLY
+    assert parameters["use_global"].default is True
+    # the backward-compatible alias of the module is not repeated on the codec
+    assert not hasattr(Codec, "serialize_json_as_dict")
+
+
+@pytest.mark.parametrize(
+    "name", ["register", "unregister", "serialize_json", "serialize_json_as_obj", "deserialize_json"]
+)
+def test_codec_method_has_the_parameters_and_defaults_of_the_module_function(name):
+    def described(function):
+        hints = get_type_hints(function)
+        parameters = [
+            (parameter.name, parameter.kind, parameter.default, repr(hints.get(parameter.name)))
+            for parameter in signature(function).parameters.values()
+        ]
+        return parameters, repr(hints.get("return"))
+
+    method_parameters, method_return = described(getattr(jserpy.Codec, name))
+    function_parameters, function_return = described(getattr(jserpy, name))
+
+    assert method_parameters[0][:2] == ("self", Parameter.POSITIONAL_OR_KEYWORD)
+    assert method_parameters[1:] == function_parameters
+    assert method_return == function_return
