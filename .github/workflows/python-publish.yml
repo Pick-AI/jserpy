@@ -1,16 +1,27 @@
-# This workflow will upload a Python Package to PyPI when a release is created
-# For more information see: https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-python#publishing-to-package-registries
-
-# This workflow uses actions that are not certified by GitHub.
-# They are provided by a third-party and are governed by
-# separate terms of service, privacy policy, and support
-# documentation.
+# Builds the release distributions when a GitHub release is published (or on a manual run).
+#
+# PyPI UPLOAD IS DISABLED (since 2026-12-17). The repository moved from ronpik/jserpy to
+# Pick-AI/jserpy and PyPI has no trusted publisher for the new owner, so the upload failed with
+# `invalid-publisher` for 0.3.1 and 0.3.2; keeping the publisher up to date is not worth it for
+# now. The last version on PyPI is 0.3.0. Later releases are installed from their git tag:
+#   pip install "jserpy @ git+https://github.com/Pick-AI/jserpy.git@vX.Y.Z"
+#
+# TO RE-ENABLE:
+#   1. In the PyPI project settings (https://pypi.org/manage/project/jserpy/settings/publishing/)
+#      add a GitHub trusted publisher: owner Pick-AI, repository jserpy, workflow
+#      python-publish.yml, environment pypi.
+#   2. Set the repository variable that the pypi-publish job checks:
+#        gh variable set PYPI_PUBLISH_ENABLED --body true
+#   3. Publish the next GitHub release; its run uploads it. Releases cut while the upload was
+#      off are not uploaded afterwards.
+#   4. Put the PyPI wording back in scripts/bump_version.py, AGENTS.md and README.md.
 
 name: Upload Python Package
 
 on:
   release:
     types: [published]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -39,6 +50,8 @@ jobs:
           path: dist/
 
   pypi-publish:
+    # Off unless the repository variable is set; see the note at the top of this file.
+    if: vars.PYPI_PUBLISH_ENABLED == 'true' && github.event_name == 'release'
     runs-on: ubuntu-latest
     needs:
       - release-build

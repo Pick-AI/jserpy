@@ -20,6 +20,14 @@ pip install "jserpy[numpy]"
 If NumPy is already installed, JSerPy detects it automatically; the extra only
 controls installation.
 
+PyPI has JSerPy up to 0.3.0. Later versions are not uploaded there for now; install
+them from their git tag, for example:
+
+```bash
+pip install "jserpy @ git+https://github.com/Pick-AI/jserpy.git@v0.3.2"
+pip install "jserpy[numpy] @ git+https://github.com/Pick-AI/jserpy.git@v0.3.2"
+```
+
 ## Usage
 
 ```python
