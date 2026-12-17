@@ -60,7 +60,7 @@ def _plain_float_text(text: str) -> str:
 
 
 _NESTED_TOO_DEEPLY = "JSON structure is nested too deeply to serialize"
-_NESTED_TOO_DEEPLY_TO_DESERIALIZE = "JSON structure is nested too deeply to deserialize"
+_NESTED_TOO_DEEPLY_TO_DESERIALIZE = _registry.NESTED_TOO_DEEPLY_TO_DESERIALIZE
 # Bound of the explicit stack of `_SerializationContext.prepare`, for values that never stop nesting (e.g. a handler
 # that returns a new container of its own type). Well above what the stdlib encoder handles: about 10_000 levels up to
 # 3.13 and about 100_000 on 3.14 (8 MiB stack).
@@ -309,6 +309,23 @@ class _SerializationContext:
         return tuple(prepared) if frame.kind == _TUPLE_FRAME else prepared
 
     def convert_key(self, key: Any) -> str:
+        if type(key) is str:
+            # most keys, and never one with a custom handler (`str` itself cannot be registered)
+            return key
+
+        if _registry.in_use:
+            custom_handler = _registry.find_custom_handler(type(key))
+            if custom_handler is not None:
+                # The text that `encode` returns is the key as it is, and `decode` gets it back. Unlike a value, the
+                # result is not converted again, so anything but a text is refused.
+                encoded = self._serialize_with_handler(key, custom_handler)
+                if not isinstance(encoded, str):
+                    raise TypeError(
+                        f"Unsupported JSON mapping key type: {_type_name(key)} "
+                        f"(its custom handler encodes it as {type(encoded).__name__}, not str)"
+                    )
+                return str.__str__(encoded)
+
         if isinstance(key, Enum):
             enum_value = EnumJsonSerializingHandler.serialize(key)
             if enum_value is None:
@@ -428,10 +445,20 @@ def _restore_enum_key(key: str, cls: Type[T]) -> T:
 
 
 def _reconstruct_key(key: str, cls: Type[T]) -> T:
+    if cls is str:
+        # most keys, and never one with a custom handler
+        return key
+
     # issubclass() takes the origin: it rejects a parameterized `typing.Tuple[...]` (and, from Python 3.13, `tuple[...]`)
     cls_origin = cast(type, get_origin(cls))
     if cls_origin is None:
         cls_origin = cls
+
+    if _registry.in_use:
+        # as for values, a custom handler comes first: its `decode` gets the key, the text that its `encode` returned
+        custom_handler = _registry.find_custom_handler(cls_origin)
+        if custom_handler is not None:
+            return custom_handler.deserialize(key, cls)
 
     if issubclass(cls_origin, Enum):
         return _restore_enum_key(key, cls)

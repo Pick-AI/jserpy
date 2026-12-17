@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-JSerPy is a Python 3.10+ library using a setuptools `src` layout. Package code lives in `src/jserpy/`: `json_handler.py` contains serialization handlers and dispatch logic, while `json_handler_utils.py`, `json_typing.py`, and `jsonable.py` provide supporting protocols and types. Keep intentional public exports in `src/jserpy/__init__.py`. Tests live in `src/tests/` as behavior-specific `test_*.py` modules (compatibility goldens, encoding options, float notation, fallback, cycles, mapping keys, NumPy, public API, ...). NumPy support is optional and imported lazily through `src/jserpy/_numpy.py`. Packaging metadata is in `pyproject.toml`; `.github/workflows/python-tests.yml` runs the suite on every supported Python with and without NumPy, and `.github/workflows/python-publish.yml` owns release builds. There is no application entry point or asset directory.
+JSerPy is a Python 3.10+ library using a setuptools `src` layout. Package code lives in `src/jserpy/`: `json_handler.py` contains serialization handlers and dispatch logic, `_registry.py` holds the custom handlers that callers register (`jserpy.register`, and the lookup over the active layers that `json_handler.py` calls), and `codec.py` has `Codec`, while `json_handler_utils.py`, `json_typing.py`, and `jsonable.py` provide supporting protocols and types. Keep intentional public exports in `src/jserpy/__init__.py`. Tests live in `src/tests/` as behavior-specific `test_*.py` modules (compatibility goldens, encoding options, float notation, fallback, cycles, mapping keys, custom handlers, codecs, custom handler keys, NumPy, public API, ...). NumPy support is optional and imported lazily through `src/jserpy/_numpy.py`. Packaging metadata is in `pyproject.toml`; `.github/workflows/python-tests.yml` runs the suite on every supported Python with and without NumPy, and `.github/workflows/python-publish.yml` owns release builds. There is no application entry point or asset directory.
 
 ## Build, Test, and Development Commands
 
@@ -26,7 +26,7 @@ Follow standard PEP 8 formatting with four-space indentation. Use `snake_case` f
 
 ## Testing Guidelines
 
-Pytest discovers `test_*.py` files and `test_<behavior>` functions. Add regression tests for both serialization and deserialization, preferably as round trips. Cover relevant type behavior such as dataclasses, enums, NumPy values, paths, optional fields, and nested containers. There is no enforced coverage threshold; every behavior change should include a focused test and pass on Python 3.10+.
+Pytest discovers `test_*.py` files and `test_<behavior>` functions. Add regression tests for both serialization and deserialization, preferably as round trips. Cover relevant type behavior such as dataclasses, enums, NumPy values, paths, optional fields, and nested containers. A test module that registers custom handlers imports the autouse fixture `restore_global_registry` from `test_custom_handlers.py`, as `test_codec.py` and `test_custom_handler_keys.py` do, so that no registration outlives its test. There is no enforced coverage threshold; every behavior change should include a focused test and pass on Python 3.10+.
 
 ## Commit & Pull Request Guidelines
 
